@@ -91,9 +91,9 @@ export interface MixRatio {
 }
 
 export const DEFAULT_MIX: MixRatio = {
-  subscribe: 0.65,
-  discovery: 0.30,
-  brand: 0.05,
+  subscribe: 0.40,
+  discovery: 0.50,
+  brand: 0.10,
 };
 
 // Какую цель выбрать для следующего поста, зная распределение последних N постов.
