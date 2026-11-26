@@ -21,6 +21,7 @@ import {
 } from './castdev';
 import { getBrandVoicePrompt } from './brand';
 import { handleAt } from './brand-config';
+import { pickFormat, rememberFormat, PostFormat } from './formats';
 
 // Тонкий wrapper над тем же OpenRouter что в lib/openrouter.ts, но без CommentContext.
 async function chat(
@@ -55,7 +56,10 @@ async function chat(
 export interface GeneratedPost {
   goal: ContentGoal;
   castdev_module?: string; // только для discovery
-  text_en: string; // готовый английский текст
+  format_id?: string; // номер формата из prompts/formats.md, например "07"
+  // Готовый текст поста. Аккаунт русскоязычный: текст на РУССКОМ.
+  // (Поле называется text_en по историческим причинам — так в шаблоне Amy.)
+  text_en: string;
   suggested_filename: string; // например "2026-05-28-discovery-anxiety.md"
   rationale: string; // 1-2 строки на русском — почему такой пост
 }
@@ -114,6 +118,21 @@ export async function generatePost(forceGoal?: ContentGoal): Promise<GeneratedPo
 
   const recentBlock = buildRecentContext(recent);
 
+  // Формат поста из prompts/formats.md (форматы Тамары, переложенные на бренд)
+  const format: PostFormat | null = await pickFormat(goal);
+  const formatBlock = format
+    ? `
+
+## Формат поста: ${format.id}. ${format.title}
+${format.body}
+
+Как работать с форматом:
+- Повтори МЕХАНИКУ формата, но напиши новый текст: другая конкретная деталь (блюдо, человек, сцена). Пример не копируй.
+- Если структура формата расходится с общей структурой типа выше — следуй формату.
+- Для discovery: вопрос в конце должен работать на кастдев-модуль, если он есть.
+- Ничего не выдумывай: никаких цифр, отзывов, событий и историй, которых нет в задании.`
+    : '';
+
   const userPrompt = `
 Сгенери ОДИН пост для Threads-аккаунта ${handleAt()}.
 
@@ -130,14 +149,17 @@ ${spec.optimize_for}
 ${spec.avoid.map((a) => `- ${a}`).join('\n')}
 
 ## Целевая длина первого поста
-${spec.target_length_chars[0]}–${spec.target_length_chars[1]} символов.${castdevBlock}
+${spec.target_length_chars[0]}–${spec.target_length_chars[1]} символов.${formatBlock}${castdevBlock}
+
+## Язык
+Аккаунт русскоязычный, аудитория — Россия. Пиши пост на живом разговорном РУССКОМ языке.
 
 ## Последние ${recent.length} постов аккаунта (чтобы не повторяться по теме/хуку/деталям)
 ${recentBlock}
 
 ## Формат ответа — СТРОГО JSON
 {
-  "text_en": "готовый английский текст поста, без кавычек",
+  "text_en": "готовый текст поста НА РУССКОМ, без кавычек",
   "rationale": "1-2 предложения на русском — почему такой пост, что именно ловим"
 }
 
@@ -166,23 +188,23 @@ ${recentBlock}
   const text = (parsed.text_en ?? '').trim().replace(/^["«'"]|["»'"]$/g, '');
   if (!text) throw new Error(`LLM вернул пустой text_en: ${raw.slice(0, 300)}`);
 
-  // Имя файла: дата + цель + slug из первых слов
+  if (format) await rememberFormat(format.id);
+
+  // Имя файла: дата + цель + формат + короткий уникальный хвост
+  // (slug из текста не делаем — текст русский, латиницы в нём нет)
   const today = new Date().toISOString().slice(0, 10);
-  const slug = text
-    .toLowerCase()
-    .replace(/[^a-z0-9\s-]/g, '')
-    .split(/\s+/)
-    .slice(0, 5)
-    .join('-')
-    .slice(0, 50)
-    || 'untitled';
-  const filename = `${today}-amy-${goal}-${slug}.md`;
+  const formatPart = format ? `format${format.id}` : 'free';
+  const tail = Date.now().toString(36).slice(-5);
+  const filename = `${today}-${goal}-${formatPart}-${tail}.md`;
 
   return {
     goal,
     castdev_module: castdevModuleId,
+    format_id: format?.id,
     text_en: text,
     suggested_filename: filename,
-    rationale: parsed.rationale ?? '',
+    rationale: format
+      ? `Формат ${format.id} «${format.title}». ${parsed.rationale ?? ''}`.trim()
+      : parsed.rationale ?? '',
   };
 }
