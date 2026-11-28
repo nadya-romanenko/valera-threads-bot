@@ -48,7 +48,7 @@ export async function sendTelegram(text: string, opts: SendOpts = {}): Promise<{
   return await tg('sendMessage', body);
 }
 
-// Редактирование текста сообщения (после того как ты нажала кнопку — заменяем клавиатуру на статус).
+// Редактирование текста сообщения (после того как ты нажал(а) кнопку — заменяем клавиатуру на статус).
 export async function editMessageText(
   messageId: number,
   text: string,

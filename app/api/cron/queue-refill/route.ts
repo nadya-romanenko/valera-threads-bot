@@ -1,4 +1,4 @@
-// Cron — раз в день проверяет очередь и если в ней меньше threshold драфтов,
+// Cron (GitHub Actions, утром) — проверяет очередь и если в ней меньше threshold драфтов,
 // генерит N новых и шлёт в Telegram на одобрение.
 // Опубликованные посты НЕ публикуются автоматически — только после ✅ в TG.
 import { NextResponse } from 'next/server';
@@ -11,8 +11,11 @@ import { sendTelegram } from '@/lib/telegram';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 120;
 
-const QUEUE_MIN = 5; // если драфтов меньше — генерим
-const GENERATE_BATCH = 3; // сколько генерим за раз
+// Цель — 10 постов в день. Держим в очереди + на одобрении не меньше 10 штук.
+// За один вызов генерим максимум 3 (чтобы уложиться во время функции),
+// поэтому GitHub Actions утром дёргает эту ручку несколько раз подряд.
+const QUEUE_MIN = 10; // если драфтов (в очереди + ждут одобрения) меньше — генерим
+const GENERATE_BATCH = 3; // сколько генерим за один вызов
 
 function verifyAuth(req: Request): boolean {
   const auth = req.headers.get('authorization') ?? '';

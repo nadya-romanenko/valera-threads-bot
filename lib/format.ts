@@ -171,17 +171,17 @@ export function formatPreview(items: QueueItem[]): string {
 // =====================================================================
 export function formatDraft(d: PostDraft): { text: string; keyboard: InlineKeyboard } {
   const goalBadge = `<b>[${d.goal}]</b>` + (d.castdev_module ? ` <i>${escape(d.castdev_module)}</i>` : '');
-  const header = `🤖 <b>Amy сгенерировала пост</b> ${goalBadge}\n<i>${escape(d.rationale)}</i>`;
+  const header = `🤖 <b>Валера написал пост</b> ${goalBadge}\n<i>${escape(d.rationale)}</i>`;
 
   if (d.status === 'awaiting_correction') {
     return {
       text:
         header +
-        `\n\n<b>Текущий вариант:</b>\n<blockquote>${escape(d.text_en)}</blockquote>` +
-        (d.corrections_ru.length > 0
-          ? `\n\n<b>Уже применили правки:</b>\n${d.corrections_ru.map((c, i) => `${i + 1}. ${escape(c)}`).join('\n')}`
-          : '') +
-        `\n\n✍️ <i>Напиши следующую правку русским текстом, или нажми «Отмена».</i>`,
+        `\n\n<b>Сейчас опубликуется:</b>\n<blockquote>${escape(d.text_en)}</blockquote>` +
+        `\n\n✍️ <b>Как поправить — два способа:</b>\n` +
+        `1. <b>Указание</b> — напиши, что изменить: «короче», «убери последнюю фразу», «замени „чат для себя“ на „избранное“», «начни с вопроса». Валера перепишет пост.\n` +
+        `2. <b>Свой текст</b> — начни сообщение со слова <code>Текст:</code> и дальше напиши пост целиком. Он опубликуется слово в слово, без переписывания.\n\n` +
+        `<i>Или нажми «Отмена».</i>`,
       keyboard: [[{ text: '❌ Отмена', callback_data: `dr_cancel:${d.id}` }]],
     };
   }
@@ -190,23 +190,31 @@ export function formatDraft(d: PostDraft): { text: string; keyboard: InlineKeybo
     return {
       text:
         header +
-        `\n\n<b>Текст:</b>\n<blockquote>${escape(d.text_en)}</blockquote>` +
+        `\n\n<b>Опубликуется вот это:</b>\n<blockquote>${escape(d.text_en)}</blockquote>` +
         (d.corrections_ru.length > 0
-          ? `\n\n<b>Применены правки:</b>\n${d.corrections_ru.map((c, i) => `${i + 1}. ${escape(c)}`).join('\n')}`
+          ? `\n\n<i>Твои правки (уже учтены в тексте выше):</i>\n${d.corrections_ru.map((c, i) => `${i + 1}. ${escape(c.length > 120 ? c.slice(0, 120) + '…' : c)}`).join('\n')}`
           : '') +
         `\n\n<b>Файл:</b> <code>${escape(d.suggested_filename)}</code>`,
       keyboard: [
         [
-          { text: '✅ Одобрить', callback_data: `dr_approve:${d.id}` },
-          { text: '✍️ Поправить', callback_data: `dr_edit:${d.id}` },
+          { text: '✅ В очередь', callback_data: `dr_approve:${d.id}` },
+          { text: '🚀 Опубликовать сейчас', callback_data: `dr_publish:${d.id}` },
         ],
-        [{ text: '❌ Отклонить', callback_data: `dr_reject:${d.id}` }],
+        [
+          { text: '✍️ Поправить', callback_data: `dr_edit:${d.id}` },
+          { text: '❌ Отклонить', callback_data: `dr_reject:${d.id}` },
+        ],
       ],
     };
   }
 
   // approved / rejected
-  const status = d.status === 'approved' ? '✅ Одобрено и поставлено в очередь' : '❌ Отклонено';
+  const status =
+    d.status === 'approved'
+      ? '✅ В очереди — выйдет в ближайший час публикации (с 9:00 до 18:00 по Москве)'
+      : d.status === 'published'
+        ? `🚀 Опубликовано${d.permalink ? ` — <a href="${d.permalink}">открыть в Threads</a>` : ''}`
+        : '❌ Отклонено';
   return {
     text: header + `\n\n<blockquote>${escape(d.text_en)}</blockquote>\n\n${status}`,
     keyboard: [],

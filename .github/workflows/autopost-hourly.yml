@@ -1,0 +1,33 @@
+name: Autopost (hourly, 10 posts a day)
+
+# Публикует следующий пост из очереди (queue/) каждый час, 10 раз в день:
+# 06:00–15:00 UTC = 09:00–18:00 по Москве (07:00–16:00 по Будапешту).
+# Vercel Hobby разрешает cron только раз в сутки, поэтому расписание здесь.
+# Пауза: переменная THREADS_AUTOPOST_PAUSED=1 в Vercel — тогда ничего не публикуется.
+# GitHub может запускать задачи по расписанию с опозданием на 5–20 минут — это нормально.
+on:
+  schedule:
+    - cron: "0 6-15 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: autopost
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Ping autopost
+        env:
+          VERCEL_URL: ${{ secrets.VERCEL_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -eu
+          code=$(curl -sS --max-time 300 -o /tmp/body.txt -w "%{http_code}" \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            "${VERCEL_URL}/api/cron/autopost")
+          echo "HTTP ${code}"
+          cat /tmp/body.txt
+          test "${code}" = "200"

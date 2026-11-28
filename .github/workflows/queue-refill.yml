@@ -1,0 +1,34 @@
+name: Queue refill (morning drafts)
+
+# Каждое утро готовит черновики постов на день и присылает их в Telegram на одобрение.
+# 05:00 UTC = 08:00 по Москве (06:00 по Будапешту).
+# Цель — чтобы в очереди + на одобрении было 10 постов. За один вызов Валера пишет
+# максимум 3 черновика, поэтому ручка дёргается 4 раза подряд.
+on:
+  schedule:
+    - cron: "0 5 * * *"
+  workflow_dispatch:
+
+jobs:
+  refill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Ping queue-refill (x4)
+        env:
+          VERCEL_URL: ${{ secrets.VERCEL_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -u
+          ok=0
+          for i in 1 2 3 4; do
+            code=$(curl -sS --max-time 150 -o /tmp/body.txt -w "%{http_code}" \
+              -H "Authorization: Bearer ${CRON_SECRET}" \
+              "${VERCEL_URL}/api/cron/queue-refill" || echo "000")
+            echo "Run ${i}: HTTP ${code}"
+            cat /tmp/body.txt || true
+            echo
+            if [ "${code}" = "200" ]; then ok=1; fi
+            if grep -q '"status":"ok"' /tmp/body.txt 2>/dev/null; then break; fi
+          done
+          test "${ok}" = "1"

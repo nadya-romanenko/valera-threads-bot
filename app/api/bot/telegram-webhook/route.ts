@@ -267,7 +267,7 @@ async function handleDialogCallback(
     await saveDialog(dialog);
     if ((await getAwaitingCorrectionId()) === dialog.id) await setAwaitingCorrectionId(null);
 
-    await answerCallbackQuery(cb.id, 'Пропустила');
+    await answerCallbackQuery(cb.id, 'Пропустил');
     if (dialog.telegram_message_id) {
       await editMessageText(
         dialog.telegram_message_id,
@@ -282,7 +282,7 @@ async function handleDialogCallback(
     if (dialog.status === 'awaiting_correction') {
       dialog.status = 'awaiting_approval';
       if ((await getAwaitingCorrectionId()) === dialog.id) await setAwaitingCorrectionId(null);
-      await answerCallbackQuery(cb.id, 'Отменила правку');
+      await answerCallbackQuery(cb.id, 'Отменил правку');
     } else if (dialog.status === 'scheduled_publish') {
       dialog.status = 'done';
       dialog.skip_reason = 'Публикация отменена';
@@ -347,7 +347,7 @@ async function handlePostEditCallback(
         await deletePost(pe.threads_post_id);
       } catch (delErr: any) {
         await sendTelegram(
-          `⚠️ Не смогла удалить старый пост: <pre>${String(delErr).slice(0, 300)}</pre>\n` +
+          `⚠️ Не смог удалить старый пост: <pre>${String(delErr).slice(0, 300)}</pre>\n` +
             `Новый опубликую — старый придётся удалить вручную через Threads.`
         );
       }
@@ -417,17 +417,31 @@ async function handleDraftCorrection(draftId: string, userText: string) {
     await setAwaitingDraftId(null);
     return;
   }
-  d.corrections_ru.push(userText);
+  const before = d.text_en;
   let newEn: string;
-  try {
-    // Передаём исходный текст (text_en + предыдущие правки) — функция reviseDraftPost
-    // принимает original / current / corrections
-    const original = d.text_en; // первая версия Amy
-    // current = последний вариант — после очередной правки он становится новым
-    newEn = await reviseDraftPost(original, d.text_en, d.corrections_ru);
-  } catch (e: any) {
-    await sendTelegram(`<b>⚠️ LLM упал при правке драфта:</b>\n<pre>${escape(String(e).slice(0, 400))}</pre>`);
-    return;
+  let unchanged = false;
+
+  // Способ 2: «Текст: …» — автор прислал готовый пост, вставляем слово в слово.
+  const verbatim = userText.match(/^\s*(текст|text)\s*[:：]\s*([\s\S]+)$/i);
+  if (verbatim) {
+    newEn = verbatim[2].trim();
+    d.corrections_ru.push('Свой текст целиком (вставлен слово в слово)');
+  } else {
+    // Способ 1: указание — нейросеть переписывает пост по правке.
+    d.corrections_ru.push(userText);
+    try {
+      newEn = await reviseDraftPost(before, before, d.corrections_ru);
+    } catch (e: any) {
+      d.corrections_ru.pop();
+      await sendTelegram(`<b>⚠️ Не получилось переписать черновик:</b>\n<pre>${escape(String(e).slice(0, 400))}</pre>`);
+      return;
+    }
+    const norm = (t: string) => t.replace(/\s+/g, ' ').trim().toLowerCase();
+    if (!newEn.trim() || norm(newEn) === norm(before)) {
+      unchanged = true;
+      newEn = before;
+      d.corrections_ru.pop();
+    }
   }
   d.text_en = newEn;
   d.status = 'awaiting_approval';
@@ -441,6 +455,12 @@ async function handleDraftCorrection(draftId: string, userText: string) {
     d.telegram_message_id = sent.message_id;
     await saveDraft(d);
   }
+  if (unchanged) {
+    await sendTelegram(
+      '⚠️ Правка не сработала — текст остался прежним. Сформулируй указание иначе ' +
+        '(например, «замени первую фразу на: …»), или пришли пост целиком, начав со слова <code>Текст:</code>.'
+    );
+  }
 }
 
 async function handleCommand(text: string) {
@@ -448,7 +468,7 @@ async function handleCommand(text: string) {
 
   if (cmd === '/help' || cmd === '/start') {
     await sendTelegram(
-      `<b>Команды Amy:</b>\n\n` +
+      `<b>Команды Валеры:</b>\n\n` +
         `/preview — показать ближайшие 3 драфта из очереди\n` +
         `/edit — редактировать последний опубликованный пост\n` +
         `/generate [subscribe|discovery|brand] — сгенерить пост\n` +
@@ -456,11 +476,11 @@ async function handleCommand(text: string) {
         `/analyze — прогнать анализ архива прямо сейчас (не ждать понедельника)\n` +
         `/register &lt;url&gt; — зарегистрировать пост, опубликованный руками\n` +
         `/help — эта справка\n\n` +
-        `📷 <b>Просто пришли фото в чат</b> → Amy спросит: ` +
+        `📷 <b>Просто пришли фото в чат</b> → Валера спросит: ` +
         `заменить последний пост, прикрепить к ближайшему драфту или просто сохранить.\n\n` +
-        `Amy сама генерит посты когда очередь пустеет, ` +
+        `Валера сам пишет посты когда очередь пустеет, ` +
         `присылает на одобрение в этот чат.\n` +
-        `На комменты Amy сама присылает уведомления с черновиком ответа.\n` +
+        `На комменты Валера сам присылает уведомления с черновиком ответа.\n` +
         `Раз в неделю (пн 9:00 Tashkent) — анализ архива комментов и обновление findings.`
     );
     return;
@@ -504,7 +524,7 @@ async function registerManualPost(url?: string) {
     await sendTelegram(
       '<b>Как использовать:</b>\n' +
         `<code>/register https://www.threads.com/${handleAt()}/post/XXX</code>\n\n` +
-        'Amy найдёт этот пост по ссылке, добавит в очередь как posted, ' +
+        'Валера найдёт этот пост по ссылке, добавит в очередь как posted, ' +
         'и дальше будет следить за комментами под ним.'
     );
     return;
@@ -515,7 +535,7 @@ async function registerManualPost(url?: string) {
     const post = await findPostByPermalink(url, 50);
     if (!post) {
       await sendTelegram(
-        '⚠️ Не нашла пост в последних 50 публикациях аккаунта. ' +
+        '⚠️ Не нашёл пост в последних 50 публикациях аккаунта. ' +
           `Проверь что ссылка правильная и пост действительно опубликован под ${handleAt()}.`
       );
       return;
@@ -546,7 +566,7 @@ async function registerManualPost(url?: string) {
       `published_at: '${publishedAt}'`,
       `threads_post_id: '${post.id}'`,
       `threads_url: '${post.permalink}'`,
-      `notes: "Опубликовано вручную через приложение Threads. Зарегистрировано через /register, чтобы Amy следила за комментами."`,
+      `notes: "Опубликовано вручную через приложение Threads. Зарегистрировано через /register, чтобы Валера следил за комментами."`,
       '---',
     ].join('\n');
     const body = `\n\n# Manual post\n\n## Пост 1\n\n${post.text ?? '(no text)'}\n`;
@@ -622,7 +642,7 @@ async function runAnalyzeNow() {
 
     if (added > 0) {
       await sendTelegram(
-        `💾 В <code>queue/castdev_findings.md</code> добавлено: <b>${added}</b> findings. Amy их учтёт в следующих discovery-постах.`
+        `💾 В <code>queue/castdev_findings.md</code> добавлено: <b>${added}</b> findings. Валера их учтёт в следующих discovery-постах.`
       );
     }
   } catch (e: any) {
@@ -635,7 +655,7 @@ async function startGenerate(goalArg?: string) {
     goalArg === 'subscribe' || goalArg === 'discovery' || goalArg === 'brand'
       ? goalArg
       : undefined;
-  await sendTelegram(`🤖 Amy пишет драфт${goal ? ` (тип: ${goal})` : ''}…`);
+  await sendTelegram(`🤖 Валера пишет черновик${goal ? ` (тип: ${goal})` : ''}…`);
   try {
     const gen = await generatePost(goal);
     const { genDraftId } = await import('@/lib/post-draft');
@@ -676,7 +696,7 @@ async function handleDraftCallback(
     d.status = 'rejected';
     await saveDraft(d);
     if ((await getAwaitingDraftId()) === d.id) await setAwaitingDraftId(null);
-    await answerCallbackQuery(cb.id, 'Отклонила');
+    await answerCallbackQuery(cb.id, 'Отклонил');
     const { text, keyboard } = formatDraft(d);
     if (d.telegram_message_id) {
       await editMessageText(d.telegram_message_id, text, { inlineKeyboard: keyboard });
@@ -696,6 +716,41 @@ async function handleDraftCallback(
     return;
   }
 
+  if (action === 'dr_publish') {
+    await answerCallbackQuery(cb.id, 'Публикую в Threads…');
+    try {
+      const published = await publishText(d.text_en);
+      // Кладём в queue/ как posted — чтобы Валера следил за комментариями под ним
+      const filename = d.suggested_filename;
+      const today = new Date().toISOString().slice(0, 10);
+      const publishedAt = new Date().toISOString().replace('T', ' ').slice(0, 16);
+      const fm = [
+        '---',
+        `created: ${today}`,
+        `goal: ${d.goal}`,
+        ...(d.castdev_module ? [`castdev_module: ${d.castdev_module}`] : []),
+        `pillar: valera_generated`,
+        `status: posted`,
+        `published_at: '${publishedAt}'`,
+        `threads_post_id: '${published.id}'`,
+        `threads_url: '${published.permalink}'`,
+        '---',
+      ].join('\n');
+      await putFile(`queue/${filename}`, fm + `\n\n## Пост 1\n\n${d.text_en}\n`, `posted now: ${filename}`);
+      d.status = 'published';
+      d.permalink = published.permalink;
+      await saveDraft(d);
+      if ((await getAwaitingDraftId()) === d.id) await setAwaitingDraftId(null);
+      const { text, keyboard } = formatDraft(d);
+      if (d.telegram_message_id) {
+        await editMessageText(d.telegram_message_id, text, { inlineKeyboard: keyboard });
+      }
+    } catch (e: any) {
+      await sendTelegram(`<b>⚠️ Не получилось опубликовать:</b>\n<pre>${escape(String(e).slice(0, 500))}</pre>`);
+    }
+    return;
+  }
+
   if (action === 'dr_approve') {
     await answerCallbackQuery(cb.id, 'Кладу в очередь…');
     try {
@@ -708,7 +763,7 @@ async function handleDraftCallback(
         `created: ${today}`,
         `goal: ${d.goal}`,
         ...(d.castdev_module ? [`castdev_module: ${d.castdev_module}`] : []),
-        `pillar: amy_generated`,
+        `pillar: valera_generated`,
         `status: draft`,
         '---',
       ].join('\n');
@@ -724,7 +779,7 @@ async function handleDraftCallback(
         await editMessageText(d.telegram_message_id, text, { inlineKeyboard: keyboard });
       }
     } catch (e: any) {
-      await sendTelegram(`<b>⚠️ Не смогла положить в очередь:</b>\n<pre>${escape(String(e).slice(0, 500))}</pre>`);
+      await sendTelegram(`<b>⚠️ Не смог положить в очередь:</b>\n<pre>${escape(String(e).slice(0, 500))}</pre>`);
     }
     return;
   }
@@ -966,7 +1021,7 @@ async function handleOutreachCallback(
     const shortcodeMatch = item.thread_url.match(/\/post\/([A-Za-z0-9_-]+)/);
     if (shortcodeMatch) await markThreadSeen(shortcodeMatch[1]);
 
-    await answerCallbackQuery(cb.id, 'Пропустила');
+    await answerCallbackQuery(cb.id, 'Пропустил');
     if (item.telegram_message_id) {
       await editMessageText(
         item.telegram_message_id,
@@ -1108,7 +1163,7 @@ async function handlePhoto(msg: NonNullable<TgUpdate['message']>) {
     pending.telegram_message_id = sent.message_id;
     await savePhotoPending(pending);
   } catch (e: any) {
-    await sendTelegram(`<b>⚠️ Не смогла залить фото:</b>\n<pre>${escape(String(e).slice(0, 400))}</pre>`);
+    await sendTelegram(`<b>⚠️ Не смог залить фото:</b>\n<pre>${escape(String(e).slice(0, 400))}</pre>`);
   }
 }
 
@@ -1125,7 +1180,7 @@ async function handlePhotoCallback(
 
   if (action === 'ph_cancel') {
     await deletePhotoPending(pp.id);
-    await answerCallbackQuery(cb.id, 'Отменила');
+    await answerCallbackQuery(cb.id, 'Отменил');
     if (pp.telegram_message_id) {
       await editMessageText(
         pp.telegram_message_id,
@@ -1153,7 +1208,7 @@ async function handlePhotoCallback(
         });
       const last = posted[0];
       if (!last) {
-        await sendTelegram('Не нашла опубликованного поста для замены.');
+        await sendTelegram('Не нашёл опубликованного поста для замены.');
         return;
       }
 

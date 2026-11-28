@@ -14,6 +14,7 @@ export type PostDraftStatus =
   | 'awaiting_approval'
   | 'awaiting_correction'
   | 'approved'
+  | 'published' // опубликован сразу кнопкой «🚀 Опубликовать сейчас»
   | 'rejected';
 
 export interface PostDraft {
@@ -27,6 +28,7 @@ export interface PostDraft {
   corrections_ru: string[];
   status: PostDraftStatus;
   telegram_message_id?: number;
+  permalink?: string; // ссылка на пост в Threads, если опубликован сразу
   created_at: string;
   updated_at: string;
 }

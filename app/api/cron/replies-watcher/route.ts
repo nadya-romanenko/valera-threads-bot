@@ -4,7 +4,7 @@
 // шлёт в Telegram с LLM-черновиком и инлайн-кнопками.
 import { NextResponse } from 'next/server';
 import { listQueue, QueueItem } from '@/lib/queue';
-import { getPostReplies, ReplyItem } from '@/lib/threads';
+import { getPostReplies, listUserPosts, ReplyItem } from '@/lib/threads';
 import { sendTelegram } from '@/lib/telegram';
 import { isReplySeen, markReplySeen } from '@/lib/state';
 import { generateDraft } from '@/lib/openrouter';
@@ -37,6 +37,13 @@ function extractPostText(item: QueueItem): string {
   return item.posts[0] ?? '';
 }
 
+// Пост, под которым смотрим комментарии
+interface WatchTarget {
+  postId: string;
+  postText: string;
+  label: string; // имя файла из queue/ или «пост в Threads»
+}
+
 export async function GET(req: Request) {
   if (!verifyAuth(req)) return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
 
@@ -53,12 +60,34 @@ export async function GET(req: Request) {
       isRecent(String(i.frontmatter.published_at ?? ''))
   );
 
+  // 1) посты, которые опубликовал бот (из queue/)
+  const targets: WatchTarget[] = posted.map((item) => ({
+    postId: String(item.frontmatter.threads_post_id),
+    postText: extractPostText(item),
+    label: item.path.split("/").pop() ?? item.path,
+  }));
+  // 2) все остальные посты аккаунта за последние MAX_AGE_DAYS дней —
+  //    в том числе опубликованные вручную в приложении Threads
+  try {
+    const own = await listUserPosts(50);
+    const known = new Set(targets.map((t) => t.postId));
+    for (const p of own) {
+      if (!p.id || known.has(p.id)) continue;
+      const ageDays = (Date.now() - new Date(p.timestamp).getTime()) / 86400_000;
+      if (!(ageDays <= MAX_AGE_DAYS)) continue;
+      targets.push({ postId: p.id, postText: p.text ?? '', label: 'пост в Threads' });
+      known.add(p.id);
+    }
+  } catch (e) {
+    console.error('listUserPosts failed:', e);
+  }
+
   let newDialogs = 0;
   let skippedOwn = 0;
   const archiveBatch: ArchiveEntry[] = [];
 
-  for (const item of posted) {
-    const postId = String(item.frontmatter.threads_post_id);
+  for (const target of targets) {
+    const postId = target.postId;
     let replies: ReplyItem[] = [];
     try {
       replies = await getPostReplies(postId);
@@ -96,14 +125,14 @@ export async function GET(req: Request) {
       if (!combinedText) continue;
 
       const rootReply = userReplies[0];
-      const postText = extractPostText(item);
+      const postText = target.postText;
 
       // В архив комментов (для weekly-analysis). Каждый юзер — одна запись.
       archiveBatch.push({
         username: uname,
         text: combinedText,
         permalink: rootReply.permalink,
-        post_filename: item.path.split('/').pop() ?? item.path,
+        post_filename: target.label,
         post_text_short: postText,
       });
 
@@ -118,7 +147,7 @@ export async function GET(req: Request) {
         console.error('LLM draft failed:', e);
         await sendTelegram(
           `<b>Новый комментарий (LLM упал — без черновика)</b>\n` +
-            `Под постом: <code>${item.path.split('/').pop()}</code>\n` +
+            `Под постом: <code>${target.label}</code>\n` +
             `От <b>@${uname}</b>:\n\n${combinedText.slice(0, 600)}\n\n` +
             `<a href="${rootReply.permalink ?? ''}">Открыть</a>\nОшибка: ${String(e).slice(0, 200)}`,
           { disablePreview: true }
@@ -136,7 +165,7 @@ export async function GET(req: Request) {
         reply_permalink: rootReply.permalink ?? '',
         post_id: postId,
         post_text: postText,
-        post_filename: item.path.split('/').pop() ?? item.path,
+        post_filename: target.label,
         comment_ru: draft.comment_ru ?? '',
         draft_ru: draft.draft_ru ?? '',
         status: draft.recommendation === 'skip' ? 'done' : 'awaiting_approval',
@@ -181,7 +210,7 @@ export async function GET(req: Request) {
   }
 
   return NextResponse.json({
-    checked: posted.length,
+    checked: targets.length,
     new_dialogs: newDialogs,
     skipped_own: skippedOwn,
     archived: archiveBatch.length,

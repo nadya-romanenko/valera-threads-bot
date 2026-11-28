@@ -11,8 +11,8 @@ name: Publish pending replies
 #      VERCEL_URL и CRON_SECRET (см. SETUP.md).
 #   2) Раскомментируй две строки schedule/cron ниже.
 on:
-  # schedule:
-  #   - cron: "*/5 * * * *"
+  schedule:
+    - cron: "*/5 * * * *"
   workflow_dispatch:
 
 jobs:
