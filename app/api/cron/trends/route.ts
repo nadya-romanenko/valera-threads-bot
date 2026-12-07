@@ -1,7 +1,7 @@
 // Cron (GitHub Actions, каждый день 04:30 UTC = 7:30 МСК) — тренды дня из Threads.
 // Apify ищет посты по словам из prompts/trends.md, топ-10 → Redis + Telegram.
 import { NextResponse } from 'next/server';
-import { collectTrends, formatTrendsMessage } from '@/lib/trends';
+import { collectTrends, formatTrendsMessage, trendsKeyboard } from '@/lib/trends';
 import { sendTelegram } from '@/lib/telegram';
 
 export const dynamic = 'force-dynamic';
@@ -18,7 +18,10 @@ export async function GET(req: Request) {
   if (!verifyAuth(req)) return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
   try {
     const snap = await collectTrends();
-    await sendTelegram(formatTrendsMessage(snap), { disablePreview: true });
+    await sendTelegram(formatTrendsMessage(snap), {
+      disablePreview: true,
+      inlineKeyboard: trendsKeyboard(snap),
+    });
     return NextResponse.json({ status: 'ok', scanned: snap.scanned, top: snap.top.length });
   } catch (e: any) {
     const msg = String(e?.message ?? e).slice(0, 400);
