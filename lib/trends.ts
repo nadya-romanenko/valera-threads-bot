@@ -1,0 +1,171 @@
+// Тренды дня из Threads через Apify (актор aurelix/threads-scraper).
+//
+// Раз в день (GitHub Actions → /api/cron/trends):
+//   1) берём ключевые слова из prompts/trends.md (строки вида «- слово»);
+//   2) Apify ищет по каждому слову до N постов (~$0.80 за 1000 постов);
+//   3) оставляем посты за последние 3 дня и считаем «обсуждаемость»:
+//        ответы×3 + репосты×2 + лайки×0.2;
+//   4) топ-10 сохраняем в Redis (trends:latest) и шлём в Telegram «🔥 Тренды дня».
+// Генератор discovery-постов берёт топ-5 как подсказку: тему/механику, но текст свой.
+
+import { loadTemplate } from './load-template';
+import { get, set } from './redis';
+
+export const TRENDS_KEY = 'trends:latest';
+const ACTOR = 'aurelix~threads-scraper';
+const MAX_AGE_DAYS = 3;
+const TOP_N = 10;
+const DEFAULT_PER_TERM = 20;
+
+export interface TrendPost {
+  text: string;
+  url: string;
+  author: string;
+  search_term: string;
+  published_at: string;
+  likes: number;
+  replies: number;
+  reposts: number;
+  score: number;
+}
+
+export interface TrendsSnapshot {
+  collected_at: string;
+  terms: string[];
+  scanned: number;
+  top: TrendPost[];
+}
+
+// Ключевые слова — список «- слово» в prompts/trends.md.
+// Опционально строка «Постов на слово: 20».
+export function parseTrendsConfig(md: string): { terms: string[]; perTerm: number } {
+  const terms: string[] = [];
+  let perTerm = DEFAULT_PER_TERM;
+  for (const line of md.split('\n')) {
+    const per = line.match(/постов на слово:\s*(\d+)/i);
+    if (per) perTerm = Math.min(100, Math.max(5, Number(per[1])));
+    const m = line.match(/^\s*[-*]\s+(.+?)\s*$/);
+    if (m && !m[1].startsWith('(')) terms.push(m[1].replace(/[`*]/g, '').trim());
+  }
+  return { terms: terms.filter(Boolean), perTerm };
+}
+
+export function scorePost(p: { likes: number; replies: number; reposts: number }): number {
+  return p.replies * 3 + p.reposts * 2 + p.likes * 0.2;
+}
+
+function num(x: unknown): number {
+  const n = Number(x);
+  return Number.isFinite(n) ? n : 0;
+}
+
+async function runApify(terms: string[], perTerm: number): Promise<any[]> {
+  const token = process.env.APIFY_TOKEN;
+  if (!token) throw new Error('APIFY_TOKEN не задан (Vercel → Settings → Environment Variables)');
+  const url =
+    `https://api.apify.com/v2/acts/${ACTOR}/run-sync-get-dataset-items` +
+    `?timeout=240&clean=true&format=json`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    cache: 'no-store',
+    body: JSON.stringify({
+      searchTerms: terms,
+      profiles: [], // по умолчанию у актора стоит @nasa — явно отключаем
+      posts: [],
+      maxPostsPerSource: perTerm,
+    }),
+  });
+  if (!res.ok) {
+    const t = await res.text();
+    throw new Error(`Apify ${res.status}: ${t.slice(0, 300)}`);
+  }
+  const data = await res.json();
+  return Array.isArray(data) ? data : [];
+}
+
+export function pickTop(items: any[], now = Date.now()): { scanned: number; top: TrendPost[] } {
+  const minTime = now - MAX_AGE_DAYS * 24 * 3600 * 1000;
+  const seen = new Set<string>();
+  const posts: TrendPost[] = [];
+  for (const it of items) {
+    if (!it || it.error || it.is_reply) continue;
+    const text = String(it.text ?? '').trim();
+    if (!text) continue;
+    const t = Date.parse(String(it.published_at ?? ''));
+    if (Number.isFinite(t) && t < minTime) continue;
+    const key = String(it.post_id ?? it.url ?? text.slice(0, 80));
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const p = {
+      text,
+      url: String(it.url ?? it.source_url ?? ''),
+      author: String(it.author_username ?? ''),
+      search_term: String(it.search_term ?? ''),
+      published_at: String(it.published_at ?? ''),
+      likes: num(it.like_count),
+      replies: num(it.reply_count),
+      reposts: num(it.repost_count),
+      score: 0,
+    };
+    p.score = Math.round(scorePost(p) * 10) / 10;
+    posts.push(p);
+  }
+  posts.sort((a, b) => b.score - a.score);
+  return { scanned: items.length, top: posts.slice(0, TOP_N) };
+}
+
+export async function collectTrends(): Promise<TrendsSnapshot> {
+  const { terms, perTerm } = parseTrendsConfig(await loadTemplate('trends.md'));
+  if (terms.length === 0) throw new Error('В prompts/trends.md нет ключевых слов');
+  const items = await runApify(terms, perTerm);
+  const { scanned, top } = pickTop(items);
+  const snap: TrendsSnapshot = { collected_at: new Date().toISOString(), terms, scanned, top };
+  await set(TRENDS_KEY, snap);
+  return snap;
+}
+
+export async function getLatestTrends(): Promise<TrendsSnapshot | null> {
+  return await get<TrendsSnapshot>(TRENDS_KEY).catch(() => null);
+}
+
+function esc(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+export function formatTrendsMessage(snap: TrendsSnapshot): string {
+  if (snap.top.length === 0) {
+    return `<b>🔥 Тренды дня</b>\n\nСвежих постов за ${MAX_AGE_DAYS} дня не нашлось (просмотрено ${snap.scanned}).`;
+  }
+  const lines = snap.top.map((p, i) => {
+    const text = esc(p.text.replace(/\s+/g, ' ').slice(0, 220));
+    const stats = `💬 ${p.replies} · 🔁 ${p.reposts} · ❤️ ${p.likes}`;
+    const link = p.url ? ` <a href="${esc(p.url)}">пост</a>` : '';
+    return `<b>${i + 1}.</b> ${text}${p.text.length > 220 ? '…' : ''}\n${stats} · «${esc(p.search_term)}»${link}`;
+  });
+  return (
+    `<b>🔥 Тренды дня</b> (просмотрено ${snap.scanned} постов)\n\n` +
+    lines.join('\n\n') +
+    `\n\nВалера возьмёт идеи отсюда для discovery-постов. Тексты пишет сам.`
+  );
+}
+
+// Блок для промпта генератора (топ-5, только свежие — не старше 2 суток).
+export async function buildTrendsPromptBlock(): Promise<string> {
+  const snap = await getLatestTrends();
+  if (!snap || snap.top.length === 0) return '';
+  if (Date.now() - Date.parse(snap.collected_at) > 2 * 24 * 3600 * 1000) return '';
+  const list = snap.top
+    .slice(0, 5)
+    .map((p, i) => `${i + 1}. [💬${p.replies} 🔁${p.reposts} ❤️${p.likes}] ${p.text.replace(/\s+/g, ' ').slice(0, 300)}`)
+    .join('\n');
+  return `
+
+## Тренды дня в Threads (самые обсуждаемые посты за 3 дня)
+${list}
+
+Как использовать тренды:
+- Если тренд ложится на тип поста и формат — возьми его ТЕМУ или МЕХАНИКУ (о чём спорят, что узнают).
+- Текст пиши свой, в голосе бренда. Не цитируй, не пересказывай и не упоминай авторов и сами посты.
+- Если ни один тренд не подходит — просто игнорируй этот блок.`;
+}

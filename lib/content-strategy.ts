@@ -12,8 +12,8 @@
 //   - brand      — обычный warm-content для присутствия (как большинство сейчас).
 //                  Тёплая зарисовка, бытовая деталь, без жёсткой цели.
 //
-// Соотношение по умолчанию: ~70% subscribe / 30% discovery + редко brand.
-// Подбери под свою стадию: растёшь — больше subscribe; изучаешь аудиторию — больше discovery.
+// Соотношение по умолчанию: 70% discovery / 20% subscribe / 10% brand
+// (приоритет аккаунта — охват и вовлечённость, см. prompts/content-strategy.md).
 
 export type ContentGoal = 'subscribe' | 'discovery' | 'brand';
 
@@ -91,15 +91,24 @@ export interface MixRatio {
 }
 
 export const DEFAULT_MIX: MixRatio = {
-  subscribe: 0.40,
-  discovery: 0.50,
-  brand: 0.10,
+  subscribe: 0.2,
+  discovery: 0.7,
+  brand: 0.1,
 };
+
+// Случайный выбор цели по весам (когда истории ещё нет).
+export function pickWeightedGoal(mix: MixRatio = DEFAULT_MIX, rnd: number = Math.random()): ContentGoal {
+  const total = mix.subscribe + mix.discovery + mix.brand;
+  let r = rnd * total;
+  if ((r -= mix.discovery) < 0) return 'discovery';
+  if ((r -= mix.subscribe) < 0) return 'subscribe';
+  return 'brand';
+}
 
 // Какую цель выбрать для следующего поста, зная распределение последних N постов.
 // Возвращает ту цель, которая «отстаёт» от целевого процента.
 export function pickNextGoal(recentGoals: ContentGoal[], mix: MixRatio = DEFAULT_MIX): ContentGoal {
-  if (recentGoals.length === 0) return 'subscribe';
+  if (recentGoals.length === 0) return pickWeightedGoal(mix);
   const total = recentGoals.length;
   const counts: Record<ContentGoal, number> = { subscribe: 0, discovery: 0, brand: 0 };
   for (const g of recentGoals) counts[g]++;

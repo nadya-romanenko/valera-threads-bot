@@ -12,7 +12,6 @@ import {
   ContentGoal,
   GOAL_SPECS,
   pickNextGoal,
-  DEFAULT_MIX,
 } from './content-strategy';
 import {
   buildCastdevContextFromTemplate,
@@ -22,6 +21,8 @@ import {
 import { getBrandVoicePrompt } from './brand';
 import { handleAt } from './brand-config';
 import { pickFormat, rememberFormat, PostFormat } from './formats';
+import { listPendingDrafts } from './post-draft';
+import { buildTrendsPromptBlock } from './trends';
 
 // Тонкий wrapper над тем же OpenRouter что в lib/openrouter.ts, но без CommentContext.
 async function chat(
@@ -64,35 +65,48 @@ export interface GeneratedPost {
   rationale: string; // 1-2 строки на русском — почему такой пост
 }
 
-// Последние N постов из очереди (для понимания недавней ротации и анти-повторов)
-async function recentPostedItems(n = 14): Promise<QueueItem[]> {
-  const items = await listQueue();
-  const posted = items.filter(
-    (i) => String(i.frontmatter.status ?? '').toLowerCase() === 'posted'
-  );
-  posted.sort((a, b) => {
-    const ta = String(a.frontmatter.published_at ?? a.path);
-    const tb = String(b.frontmatter.published_at ?? b.path);
-    return tb.localeCompare(ta);
-  });
-  return posted.slice(0, n);
+// Последние N постов: опубликованные + одобренные (в очереди) + ждущие одобрения.
+// Раньше считались только опубликованные — при пустой истории всегда выходил subscribe.
+// Возвращаем элементы в общем виде (goal + первый пост), новые сверху.
+interface RecentItem {
+  goal: string;
+  text: string;
+  at: string;
 }
 
-function buildRecentContext(recent: QueueItem[]): string {
+async function recentItems(n = 14): Promise<RecentItem[]> {
+  const out: RecentItem[] = [];
+  const items: QueueItem[] = await listQueue();
+  for (const it of items) {
+    const status = String(it.frontmatter.status ?? '').toLowerCase();
+    if (status !== 'posted' && status !== 'draft' && status !== '') continue;
+    out.push({
+      goal: String(it.frontmatter.goal ?? 'brand'),
+      text: it.posts[0] ?? '',
+      at: String(it.frontmatter.published_at ?? it.frontmatter.created ?? it.path),
+    });
+  }
+  try {
+    const pending = await listPendingDrafts();
+    for (const d of pending) out.push({ goal: d.goal, text: d.text_en, at: d.created_at });
+  } catch (e) {
+    console.error('pending drafts не прочитались:', e);
+  }
+  out.sort((a, b) => b.at.localeCompare(a.at));
+  return out.slice(0, n);
+}
+
+function buildRecentContext(recent: RecentItem[]): string {
   if (recent.length === 0) return '(нет данных о последних постах)';
   return recent
-    .map((it, i) => {
-      const goal = it.frontmatter.goal ?? '(не указан)';
-      const text = (it.posts[0] ?? '').slice(0, 200);
-      return `${i + 1}. [goal: ${goal}] ${text}…`;
-    })
+    .map((it, i) => `${i + 1}. [goal: ${it.goal}] ${it.text.slice(0, 200)}…`)
     .join('\n\n');
 }
 
 // Узнаём какие цели были у последних N постов — для ротации
-function extractRecentGoals(recent: QueueItem[]): ContentGoal[] {
+function extractRecentGoals(recent: RecentItem[]): ContentGoal[] {
   return recent
-    .map((it) => String(it.frontmatter.goal ?? 'brand').toLowerCase() as ContentGoal)
+    .map((it) => it.goal.toLowerCase() as ContentGoal)
     .filter((g): g is ContentGoal => g === 'subscribe' || g === 'discovery' || g === 'brand');
 }
 
@@ -101,7 +115,7 @@ function extractRecentGoals(recent: QueueItem[]): ContentGoal[] {
 // Если goal=undefined — Amy сама выбирает по ротации.
 // =====================================================================
 export async function generatePost(forceGoal?: ContentGoal): Promise<GeneratedPost> {
-  const recent = await recentPostedItems(14);
+  const recent = await recentItems(14);
   const recentGoals = extractRecentGoals(recent);
   const goal = forceGoal ?? pickNextGoal(recentGoals);
   const spec = GOAL_SPECS[goal];
@@ -115,6 +129,10 @@ export async function generatePost(forceGoal?: ContentGoal): Promise<GeneratedPo
     castdevModuleId = castdevModule.id;
     castdevBlock = `\n\n${await buildCastdevContextFromTemplate(findings)}`;
   }
+
+  // Для discovery — тренды дня из Threads (если собраны за последние 2 дня)
+  const trendsBlock =
+    goal === 'discovery' ? await buildTrendsPromptBlock().catch(() => '') : '';
 
   const recentBlock = buildRecentContext(recent);
 
@@ -149,7 +167,7 @@ ${spec.optimize_for}
 ${spec.avoid.map((a) => `- ${a}`).join('\n')}
 
 ## Целевая длина первого поста
-${spec.target_length_chars[0]}–${spec.target_length_chars[1]} символов.${formatBlock}${castdevBlock}
+${spec.target_length_chars[0]}–${spec.target_length_chars[1]} символов.${formatBlock}${castdevBlock}${trendsBlock}
 
 ## Язык
 Аккаунт русскоязычный, аудитория — Россия. Пиши пост на живом разговорном РУССКОМ языке.
