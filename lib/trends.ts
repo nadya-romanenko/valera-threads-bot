@@ -1,9 +1,9 @@
 // Тренды дня из Threads через Apify (актор aurelix/threads-scraper).
 //
 // Раз в день (GitHub Actions → /api/cron/trends):
-//   1) берём ключевые слова из prompts/trends.md (строки вида «- слово»);
+//   1) берём ключевые слова и фильтр темы из prompts/trends.md;
 //   2) Apify ищет по каждому слову до N постов (~$0.80 за 1000 постов);
-//   3) оставляем посты за последние 3 дня и считаем «обсуждаемость»:
+//   3) оставляем русские посты по теме (фильтр) за последние 3 дня и считаем «обсуждаемость»:
 //        ответы×3 + репосты×2 + лайки×0.2;
 //   4) топ-10 сохраняем в Redis (trends:latest) и шлём в Telegram «🔥 Тренды дня».
 // Генератор discovery-постов берёт топ-5 как подсказку: тему/механику, но текст свой.
@@ -36,18 +36,47 @@ export interface TrendsSnapshot {
   top: TrendPost[];
 }
 
-// Ключевые слова — список «- слово» в prompts/trends.md.
-// Опционально строка «Постов на слово: 20».
-export function parseTrendsConfig(md: string): { terms: string[]; perTerm: number } {
+// prompts/trends.md:
+//   «## Слова»  — список «- слово», по ним ищем в Threads;
+//   «## Фильтр» — список «- кусочек слова»: пост берём, только если в тексте есть
+//                 хотя бы один из них (без учёта регистра). Пустой фильтр — берём всё.
+//   строка «Постов на слово: 20» — сколько постов искать по каждому слову.
+export interface TrendsConfig {
+  terms: string[];
+  filter: string[];
+  perTerm: number;
+}
+
+export function parseTrendsConfig(md: string): TrendsConfig {
   const terms: string[] = [];
+  const filter: string[] = [];
   let perTerm = DEFAULT_PER_TERM;
+  let section: 'terms' | 'filter' | null = null;
   for (const line of md.split('\n')) {
     const per = line.match(/постов на слово:\s*(\d+)/i);
     if (per) perTerm = Math.min(100, Math.max(5, Number(per[1])));
+    const h = line.match(/^##\s+(.+)$/);
+    if (h) {
+      const name = h[1].toLowerCase();
+      section = name.startsWith('слова') ? 'terms' : name.startsWith('фильтр') ? 'filter' : null;
+      continue;
+    }
     const m = line.match(/^\s*[-*]\s+(.+?)\s*$/);
-    if (m && !m[1].startsWith('(')) terms.push(m[1].replace(/[`*]/g, '').trim());
+    if (!m || !section) continue;
+    const value = m[1].replace(/[`*]/g, '').trim();
+    if (!value || value.startsWith('(')) continue;
+    if (section === 'terms') terms.push(value);
+    else filter.push(value.toLowerCase());
   }
-  return { terms: terms.filter(Boolean), perTerm };
+  return { terms, filter, perTerm };
+}
+
+// Пост про нашу тему? Русский текст + хотя бы одно слово из фильтра.
+export function matchesTopic(text: string, filter: string[]): boolean {
+  if (!/[а-яё]/i.test(text)) return false;
+  if (filter.length === 0) return true;
+  const t = text.toLowerCase();
+  return filter.some((w) => t.includes(w));
 }
 
 export function scorePost(p: { likes: number; replies: number; reposts: number }): number {
@@ -84,14 +113,18 @@ async function runApify(terms: string[], perTerm: number): Promise<any[]> {
   return Array.isArray(data) ? data : [];
 }
 
-export function pickTop(items: any[], now = Date.now()): { scanned: number; top: TrendPost[] } {
+export function pickTop(
+  items: any[],
+  filter: string[] = [],
+  now = Date.now()
+): { scanned: number; top: TrendPost[] } {
   const minTime = now - MAX_AGE_DAYS * 24 * 3600 * 1000;
   const seen = new Set<string>();
   const posts: TrendPost[] = [];
   for (const it of items) {
     if (!it || it.error || it.is_reply) continue;
     const text = String(it.text ?? '').trim();
-    if (!text) continue;
+    if (!text || !matchesTopic(text, filter)) continue;
     const t = Date.parse(String(it.published_at ?? ''));
     if (Number.isFinite(t) && t < minTime) continue;
     const key = String(it.post_id ?? it.url ?? text.slice(0, 80));
@@ -116,10 +149,10 @@ export function pickTop(items: any[], now = Date.now()): { scanned: number; top:
 }
 
 export async function collectTrends(): Promise<TrendsSnapshot> {
-  const { terms, perTerm } = parseTrendsConfig(await loadTemplate('trends.md'));
+  const { terms, filter, perTerm } = parseTrendsConfig(await loadTemplate('trends.md'));
   if (terms.length === 0) throw new Error('В prompts/trends.md нет ключевых слов');
   const items = await runApify(terms, perTerm);
-  const { scanned, top } = pickTop(items);
+  const { scanned, top } = pickTop(items, filter);
   const snap: TrendsSnapshot = { collected_at: new Date().toISOString(), terms, scanned, top };
   await set(TRENDS_KEY, snap);
   return snap;
