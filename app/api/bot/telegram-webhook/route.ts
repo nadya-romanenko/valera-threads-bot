@@ -41,7 +41,8 @@ import {
 import { listQueue } from '@/lib/queue';
 import { deletePost, publishText } from '@/lib/threads';
 import { generatePost } from '@/lib/post-generator';
-import { getLatestTrends, formatTrendsMessage } from '@/lib/trends';
+import { getLatestTrends, formatTrendsMessage, trendsKeyboard, trendsStamp } from '@/lib/trends';
+import type { TrendPost } from '@/lib/trends';
 import { putFile, getFile } from '@/lib/github';
 import { downloadTelegramPhotoToRepo } from '@/lib/photo-upload';
 import {
@@ -208,6 +209,11 @@ async function handleCallback(cb: NonNullable<TgUpdate['callback_query']>) {
   // Действия для одобрения авто-сгенерированных драфтов
   if (action.startsWith('dr_')) {
     return await handleDraftCallback(action, entityId, cb);
+  }
+
+  // Пост по выбранному тренду дня
+  if (action === 'tr_gen') {
+    return await handleTrendCallback(entityId, cb);
   }
 
   // Действия для загруженных фото
@@ -512,7 +518,7 @@ async function handleCommand(text: string) {
       snap
         ? formatTrendsMessage(snap)
         : 'Трендов пока нет. Они собираются каждый день в 7:30 МСК (GitHub → Actions → «Trends of the day»).',
-      { disablePreview: true }
+      { disablePreview: true, inlineKeyboard: snap ? trendsKeyboard(snap) : undefined }
     );
     return;
   }
@@ -663,14 +669,31 @@ async function runAnalyzeNow() {
   }
 }
 
-async function startGenerate(goalArg?: string) {
+async function handleTrendCallback(
+  entityId: string,
+  cb: NonNullable<TgUpdate['callback_query']>
+) {
+  const [stamp, idxRaw] = String(entityId ?? '').split('-');
+  const idx = Number(idxRaw);
+  const snap = await getLatestTrends();
+  if (!snap || trendsStamp(snap) !== stamp || !snap.top[idx]) {
+    await answerCallbackQuery(cb.id, 'Тренды уже обновились — открой /trends');
+    return;
+  }
+  await answerCallbackQuery(cb.id, `Пишу пост по треду №${idx + 1}…`);
+  await startGenerate(undefined, snap.top[idx], `По тренду №${idx + 1}`);
+}
+
+async function startGenerate(goalArg?: string, trend?: TrendPost, trendLabel?: string) {
   const goal =
     goalArg === 'subscribe' || goalArg === 'discovery' || goalArg === 'brand'
       ? goalArg
       : undefined;
-  await sendTelegram(`🤖 Валера пишет черновик${goal ? ` (тип: ${goal})` : ''}…`);
+  await sendTelegram(
+    `🤖 Валера пишет черновик${trendLabel ? ` (${trendLabel.toLowerCase()})` : goal ? ` (тип: ${goal})` : ''}…`
+  );
   try {
-    const gen = await generatePost(goal);
+    const gen = await generatePost(goal, { trend, trendLabel });
     const { genDraftId } = await import('@/lib/post-draft');
     const draft: PostDraft = {
       id: genDraftId(),
