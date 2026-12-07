@@ -10,6 +10,7 @@
 
 import { loadTemplate } from './load-template';
 import { get, set } from './redis';
+import type { InlineKeyboard } from './telegram';
 
 export const TRENDS_KEY = 'trends:latest';
 const ACTOR = 'aurelix~threads-scraper';
@@ -179,8 +180,39 @@ export function formatTrendsMessage(snap: TrendsSnapshot): string {
   return (
     `<b>🔥 Тренды дня</b> (просмотрено ${snap.scanned} постов)\n\n` +
     lines.join('\n\n') +
-    `\n\nВалера возьмёт идеи отсюда для discovery-постов. Тексты пишет сам.`
+    `\n\n✍️ Нажми номер внизу — Валера напишет пост по этому треду и пришлёт на одобрение.`
   );
+}
+
+// Метка снимка трендов для кнопок: чтобы кнопка из старого сообщения
+// не написала пост по чужому треду, когда тренды уже обновились.
+export function trendsStamp(snap: TrendsSnapshot): string {
+  return Date.parse(snap.collected_at).toString(36);
+}
+
+// Кнопки «✍️ 1» … «✍️ 10» под сообщением с трендами (по 5 в ряд).
+export function trendsKeyboard(snap: TrendsSnapshot): InlineKeyboard | undefined {
+  if (snap.top.length === 0) return undefined;
+  const stamp = trendsStamp(snap);
+  const rows: InlineKeyboard = [];
+  snap.top.forEach((_, i) => {
+    if (i % 5 === 0) rows.push([]);
+    rows[rows.length - 1].push({ text: `✍️ ${i + 1}`, callback_data: `tr_gen:${stamp}-${i}` });
+  });
+  return rows;
+}
+
+// Блок для промпта: пост по одному конкретному треду, который выбрала Надя.
+export function buildSingleTrendBlock(p: TrendPost): string {
+  return `
+
+## Основа поста — тред из Threads, который выбрала хозяйка аккаунта
+[💬${p.replies} 🔁${p.reposts} ❤️${p.likes}] ${p.text.replace(/\s+/g, ' ').slice(0, 600)}
+
+Как использовать:
+- Напиши пост на ТУ ЖЕ ТЕМУ или с той же механикой (о чём спорят, что узнают, на что хочется ответить).
+- Текст полностью свой, в голосе бренда. Не цитируй, не пересказывай близко к тексту, не упоминай автора и сам тред.
+- Чужие истории не присваивай: личные детали — только из банка реальных историй, иначе общее наблюдение.`;
 }
 
 // Блок для промпта генератора (топ-5, только свежие — не старше 2 суток).

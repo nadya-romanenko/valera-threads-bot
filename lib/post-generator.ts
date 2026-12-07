@@ -22,7 +22,7 @@ import { getBrandVoicePrompt } from './brand';
 import { handleAt } from './brand-config';
 import { pickFormat, rememberFormat, PostFormat } from './formats';
 import { listPendingDrafts } from './post-draft';
-import { buildTrendsPromptBlock } from './trends';
+import { buildTrendsPromptBlock, buildSingleTrendBlock, TrendPost } from './trends';
 
 // Тонкий wrapper над тем же OpenRouter что в lib/openrouter.ts, но без CommentContext.
 async function chat(
@@ -114,10 +114,14 @@ function extractRecentGoals(recent: RecentItem[]): ContentGoal[] {
 // Главная функция — сгенерить пост.
 // Если goal=undefined — Amy сама выбирает по ротации.
 // =====================================================================
-export async function generatePost(forceGoal?: ContentGoal): Promise<GeneratedPost> {
+export async function generatePost(
+  forceGoal?: ContentGoal,
+  opts: { trend?: TrendPost; trendLabel?: string } = {}
+): Promise<GeneratedPost> {
   const recent = await recentItems(14);
   const recentGoals = extractRecentGoals(recent);
-  const goal = forceGoal ?? pickNextGoal(recentGoals);
+  // Пост по выбранному треду — по умолчанию discovery (вовлечение)
+  const goal = forceGoal ?? (opts.trend ? 'discovery' : pickNextGoal(recentGoals));
   const spec = GOAL_SPECS[goal];
 
   // Для discovery — выбираем castdev-модуль и загружаем контекст из шаблона
@@ -131,8 +135,12 @@ export async function generatePost(forceGoal?: ContentGoal): Promise<GeneratedPo
   }
 
   // Для discovery — тренды дня из Threads (если собраны за последние 2 дня)
-  const trendsBlock =
-    goal === 'discovery' ? await buildTrendsPromptBlock().catch(() => '') : '';
+  // Если Надя выбрала конкретный тред — пост строится на нём.
+  const trendsBlock = opts.trend
+    ? buildSingleTrendBlock(opts.trend)
+    : goal === 'discovery'
+      ? await buildTrendsPromptBlock().catch(() => '')
+      : '';
 
   const recentBlock = buildRecentContext(recent);
 
@@ -215,14 +223,19 @@ ${recentBlock}
   const tail = Date.now().toString(36).slice(-5);
   const filename = `${today}-${goal}-${formatPart}-${tail}.md`;
 
+  const trendNote = opts.trend ? `${opts.trendLabel ?? 'По тренду'}. ` : '';
+
   return {
     goal,
     castdev_module: castdevModuleId,
     format_id: format?.id,
     text_en: text,
     suggested_filename: filename,
-    rationale: format
-      ? `Формат ${format.id} «${format.title}». ${parsed.rationale ?? ''}`.trim()
-      : parsed.rationale ?? '',
+    rationale: (
+      trendNote +
+      (format
+        ? `Формат ${format.id} «${format.title}». ${parsed.rationale ?? ''}`
+        : parsed.rationale ?? '')
+    ).trim(),
   };
 }
