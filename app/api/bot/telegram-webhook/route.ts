@@ -41,6 +41,7 @@ import {
 import { listQueue } from '@/lib/queue';
 import { deletePost, publishText } from '@/lib/threads';
 import { generatePost } from '@/lib/post-generator';
+import { getLatestTrends, formatTrendsMessage } from '@/lib/trends';
 import { putFile, getFile } from '@/lib/github';
 import { downloadTelegramPhotoToRepo } from '@/lib/photo-upload';
 import {
@@ -472,6 +473,7 @@ async function handleCommand(text: string) {
         `/preview — показать ближайшие 3 драфта из очереди\n` +
         `/edit — редактировать последний опубликованный пост\n` +
         `/generate [subscribe|discovery|brand] — сгенерить пост\n` +
+        `/trends — показать последние тренды дня\n` +
         `/outreach [тема] — найти чужие треды и предложить комменты с CTA\n` +
         `/analyze — прогнать анализ архива прямо сейчас (не ждать понедельника)\n` +
         `/register &lt;url&gt; — зарегистрировать пост, опубликованный руками\n` +
@@ -502,6 +504,17 @@ async function handleCommand(text: string) {
 
   if (cmd === '/generate' || cmd === '/gen') {
     return await startGenerate(args[0]);
+  }
+
+  if (cmd === '/trends') {
+    const snap = await getLatestTrends();
+    await sendTelegram(
+      snap
+        ? formatTrendsMessage(snap)
+        : 'Трендов пока нет. Они собираются каждый день в 7:30 МСК (GitHub → Actions → «Trends of the day»).',
+      { disablePreview: true }
+    );
+    return;
   }
 
   if (cmd === '/analyze') {
