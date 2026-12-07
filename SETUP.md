@@ -224,3 +224,16 @@ UPSTASH_REDIS_REST_TOKEN="..."
 - **Правишь промпты** в `prompts/*.md` → коммить и пушь → бот подхватит за минуту.
 - **Что-то сломалось?** Смотри логи в Vercel → Functions, и журнал решений бота
   (он пишется в Redis-список `decisions:log`).
+
+## 12. Тренды дня (Apify) — по желанию
+
+Каждое утро в 7:30 МСК workflow «Trends of the day» (`.github/workflows/trends-daily.yml`)
+вызывает `/api/cron/trends`: Apify (актор `aurelix/threads-scraper`) ищет в Threads посты
+по словам из `prompts/trends.md`, топ-10 самых обсуждаемых приходит в Telegram, а генератор
+берёт из них темы для discovery-постов. Команда `/trends` показывает последние тренды.
+
+1. Заведи аккаунт на apify.com → Settings → API & Integrations → Personal API token.
+2. Добавь его в Vercel → Settings → Environment Variables как `APIFY_TOKEN` и сделай Redeploy.
+3. Проверь: GitHub → Actions → «Trends of the day» → Run workflow.
+
+Стоимость: около $0.80 за 1000 постов (8 слов × 20 постов в день ≈ $4 в месяц).
